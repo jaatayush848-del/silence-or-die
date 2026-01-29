@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>Silence or Die - Mobile 3D</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; color: white; font-family: sans-serif; }
+        #game-container { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
+        #ui-layer {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            display: flex; flex-direction: column; justify-content: center; align-items: center;
+            pointer-events: none; /* Let touches pass through to game when playing */
+        }
+        #noise-meter {
+            position: absolute; top: 20px; left: 20px;
+            width: 20px; height: 100px; background: #333; border: 2px solid #555;
+        }
+        #noise-bar {
+            width: 100%; height: 0%; background: lime; position: absolute; bottom: 0; transition: height 0.1s;
+        }
+        #status-text { font-size: 20px; margin-bottom: 20px; text-shadow: 0 0 5px black; }
+        #start-btn {
+            pointer-events: auto; padding: 15px 40px; font-size: 24px;
+            background: #8b0000; color: white; border: none; border-radius: 5px; cursor: pointer;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="game-container"></div>
+
+    <div id="ui-layer">
+        <div id="noise-meter"><div id="noise-bar"></div></div>
+        <h1 id="status-text">TAP START TO PLAY</h1>
+        <button id="start-btn">START GAME</button>
+    </div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+
+    <script>
+        // --- VARIABLES ---
+        let camera, scene, renderer;
+        let monster;
+        let audioContext, analyser, microphone, dataArray;
+        let isPlaying = false;
+        let noiseLevel = 0;
+        const DEATH_THRESHOLD = 50; // Sensitivity (Lower = Harder)
+
+        // UI Elements
+        const startBtn = document.getElementById('start-btn');
+        const statusText = document.getElementById('status-text');
+        const noiseBar = document.getElementById('noise-bar');
+        const uiLayer = document.getElementById('ui-layer');
+
+        // --- INITIALIZATION ---
+        function init() {
+            // 1. Scene Setup
+            scene = new THREE.Scene();
+            scene.fog = new THREE.FogExp2(0x000000, 0.1); // Dark fog for horror vibe
+
+            // 2. Camera
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.z = 5;
+            camera.position.y = 1.6; // Eye level
+
+            // 3. Renderer
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            document.getElementById('game-container').appendChild(renderer.domElement);
+
+            // 4. The Monster (Red Cube for now)
+            const geometry = new THREE.BoxGeometry(1, 2, 1);
+            const material = new THREE.MeshStandardMaterial({ color: 0xff0000, roughness: 0.8 });
+            monster = new THREE.Mesh(geometry, material);
+            monster.position.z = -10; // Start far away
+            scene.add(monster);
+
+            // 5. Lighting (Spooky Flashlight style)
+            const light = new THREE.PointLight(0xffffff, 1, 20);
+            light.position.set(0, 2, 0);
+            scene.add(light);
+            const ambientLight = new THREE.AmbientLight(0x404040, 0.5); // Soft white light
+            scene.add(ambientLight);
+
+            // 6. Resize Handler
+            window.addEventListener('resize', onWindowResize, false);
+            
+            animate();
+        }
+
+        // --- MICROPHONE SETUP ---
+        async function startMicrophone() {
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+                audioContext = new (window.AudioContext || window.webkitAudioContext)();
+                analyser = audioContext.createAnalyser();
+                microphone = audioContext.createMediaStreamSource(stream);
+                microphone.connect(analyser);
+                analyser.fftSize = 256;
+                dataArray = new Uint8Array(analyser.frequencyBinCount);
+                
+                startGame();
+            } catch (err) {
+                statusText.innerText = "Mic Access Denied! Check Permissions.";
+                console.error(err);
+            }
+        }
+
+        // --- GAME LOGIC ---
+        function startGame() {
+            startBtn.style.display = 'none';
+            statusText.innerText = "DON'T MAKE NOISE...";
+            monster.position.z = -15; // Reset monster position
+            isPlaying = true;
+        }
+
+        function getVolume() {
+            if (!analyser) return 0;
+            analyser.getByteFrequencyData(dataArray);
+            let sum = 0;
+            // Calculate average volume
+            for (let i = 0; i < dataArray.length; i++) {
+                sum += dataArray[i];
+            }
+            return sum / dataArray.length;
+        }
+
+        function gameOver() {
+            isPlaying = false;
+            statusText.innerText = "YOU DIED! (Too Loud)";
+            statusText.style.color = "red";
+            startBtn.style.display = 'block';
+            startBtn.innerText = "TRY AGAIN";
+            navigator.vibrate(500); // Vibrate phone on death
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        // --- ANIMATION LOOP ---
+        function animate() {
+            requestAnimationFrame(animate);
+
+            if (isPlaying) {
+                // Get Volume
+                const vol = getVolume();
+                noiseLevel = vol;
+
+                // Update UI Bar
+                noiseBar.style.height = Math.min(vol * 2, 100) + "%";
+                if (vol > DEATH_THRESHOLD) {
+                    noiseBar.style.background = "red";
+                } else {
+                    noiseBar.style.background = "lime";
+                }
+
+                // Monster Logic
+                if (vol > 10) { // If player makes ANY sound
+                    // Monster moves closer fast
+                    monster.position.z += 0.1;
+                    monster.rotation.x += 0.05; // Shake effect
+                } else {
+                    // Creeps closer slowly
+                    monster.position.z += 0.01;
+                }
+
+                // Check Distance (Death)
+                if (monster.position.z > 4) {
+                    gameOver();
+                }
+            }
+
+            renderer.render(scene, camera);
+        }
+
+        // --- CONTROLS ---
+        startBtn.addEventListener('click', () => {
+            if (!audioContext) {
+                startMicrophone(); // First time click asks for permission
+            } else {
+                if(audioContext.state === 'suspended') audioContext.resume();
+                startGame();
+            }
+        });
+
+        // Initialize 3D Scene immediately
+        init();
+
+    </script>
+</body>
+</html>
+
